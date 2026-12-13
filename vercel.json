@@ -2,7 +2,7 @@
   "rewrites": [
     {
       "source": "/",
-      "destination": "/trainingsplan.html"
+      "destination": "/logboek.html"
     }
   ],
   "functions": {
@@ -25,6 +25,15 @@
     },
     {
       "source": "/trainingsplan.html",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "no-cache"
+        }
+      ]
+    },
+    {
+      "source": "/logboek.html",
       "headers": [
         {
           "key": "Cache-Control",

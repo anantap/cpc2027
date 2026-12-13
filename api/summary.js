@@ -1,6 +1,6 @@
 const { redis } = require('../lib/redis');
 const { fetchSplits } = require('../lib/splits');
-const { writeSummary } = require('../lib/coach');
+const { writeSummary, writeLogSummary } = require('../lib/coach');
 
 // Plan details come from the page; keep them short and plain.
 function clean(value) {
@@ -67,7 +67,9 @@ module.exports = async (req, res) => {
   if (req.method !== 'POST') return res.status(405).send('Method Not Allowed');
 
   // POST: write the summary for one run, once. Only runs we imported can be summarised.
-  const { id, planned, next, skipped, upcoming } = req.body || {};
+  const { id, planned, next, skipped, upcoming, mode, refresh } = req.body || {};
+  // The running log has no schedule: no next session to follow, and the log version of the coach.
+  const log = mode === 'log';
   const index = runs.findIndex((r) => r.id === id);
   if (index === -1) return res.status(404).send('Unknown run');
 
@@ -81,7 +83,10 @@ module.exports = async (req, res) => {
   // Summaries from before the current splits get checked once (see below).
   const current = existing && existing.splits === SPLITS;
   const badSplits = existing && existing.splits === 'moving' && existing.created >= BAD_SPLITS_SINCE;
-  if (current && !feelChanged && (existing.next_id === nextId || (existing.rewrites || 0) >= MAX_REWRITES)) {
+  const sameNext = log || existing && existing.next_id === nextId;
+  // Asked from the log for a summary written with the schedule: written again once, without it.
+  const toLog = log && refresh === true && !!existing && existing.mode !== 'log';
+  if (current && !feelChanged && !toLog && (sameNext || (existing.rewrites || 0) >= MAX_REWRITES)) {
     return res.status(200).json(existing);
   }
   if (!process.env.ANTHROPIC_API_KEY) return res.status(503).send('Coach not configured');
@@ -104,12 +109,13 @@ module.exports = async (req, res) => {
     }
     // An old summary is rewritten if its splits were off (a stop, or the first moving-time version)
     // or its next session changed.
-    if (existing && !current && !badSplits && !stopped && !feelChanged && (existing.next_id === nextId || (existing.rewrites || 0) >= MAX_REWRITES)) {
+    if (existing && !current && !badSplits && !stopped && !feelChanged && !toLog && (sameNext || (existing.rewrites || 0) >= MAX_REWRITES)) {
       const checked = { ...existing, splits: SPLITS };
       await redis.set(key, checked);
       return res.status(200).json(checked);
     }
-    const summary = await writeSummary({
+    const write = log ? writeLogSummary : writeSummary;
+    const summary = await write({
       run: describe(run),
       km_splits: splits.map((s) => ({
         km: s.km,
@@ -128,8 +134,9 @@ module.exports = async (req, res) => {
     });
     const stored = {
       ...summary,
-      next_id: nextId,
+      next_id: log && existing ? existing.next_id : nextId,
       feel_at: feelAt,
+      mode: log ? 'log' : 'plan',
       splits: SPLITS,
       rewrites: existing ? (existing.rewrites || 0) + 1 : 0,
       created: new Date().toISOString(),
